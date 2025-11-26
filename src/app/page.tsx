@@ -3,23 +3,57 @@ import ProductGallery from '@/components/plp/ProductGallery';
 import type { Product } from '@/types/product';
 import styles from './page.module.css';
 
-export const revalidate = 0;
+export const revalidate = 0; // you can keep this or change as needed
 
-async function getProducts(): Promise<Product[]> {
-  const response = await fetch('https://fakestoreapi.com/products', {
-    cache: 'no-store',
-    next: { tags: ['products'] },
-  });
-
-  if (!response.ok) {
-    throw new Error('Unable to load products right now.');
+async function fetchWithTimeout(url: string, options: RequestInit = {}, ms = 6000) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), ms);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    clearTimeout(id);
+    return res;
+  } catch (err) {
+    clearTimeout(id);
+    throw err;
   }
+}
 
-  return response.json();
+async function getProducts(): Promise<{ products: Product[]; loadError: boolean }> {
+  const url = 'https://fakestoreapi.com/products';
+  try {
+    const response = await fetchWithTimeout(url, {
+      // Server-side fetch options for Next.js app router
+      cache: 'no-store',
+      // if you want ISR or tagging, configure next options; example below kept as original
+      next: { tags: ['products'] },
+    }, 8000); // 8s timeout
+
+    // If fetch aborted, this will throw and jump to catch
+    if (!response.ok) {
+      // Log server-side diagnostic info (status + url)
+      // In production, replace console.error with structured logger or Sentry
+      console.error(`[getProducts] products API returned status`, response.status, 'url:', url);
+      return { products: [], loadError: true };
+    }
+
+    // Defensive: ensure JSON parse errors are caught
+    const data = await response.json();
+    if (!Array.isArray(data)) {
+      console.error('[getProducts] unexpected products payload shape', { url, got: typeof data });
+      return { products: [], loadError: true };
+    }
+
+    return { products: data as Product[], loadError: false };
+  } catch (err: any) {
+    // Network, timeout, or parse error ends up here
+    console.error('[getProducts] failed to load products', err?.message ?? err, { url });
+    return { products: [], loadError: true };
+  }
 }
 
 export default async function HomePage() {
-  const products = await getProducts();
+  const { products, loadError } = await getProducts();
+
   const structuredData = {
     '@context': 'https://schema.org',
     '@type': 'CollectionPage',
@@ -32,35 +66,24 @@ export default async function HomePage() {
       image: product.image,
       description: product.description,
       sku: `SKU-${product.id}`,
-      brand: {
-        '@type': 'Brand',
-        name: 'Appscrip Collective',
-      },
-      offers: {
-        '@type': 'Offer',
-        priceCurrency: 'USD',
-        price: product.price,
-        availability: 'https://schema.org/InStock',
-      },
-      aggregateRating: {
-        '@type': 'AggregateRating',
-        ratingValue: product.rating.rate,
-        reviewCount: product.rating.count,
-      },
+      brand: { '@type': 'Brand', name: 'Appscrip Collective' },
+      offers: { '@type': 'Offer', priceCurrency: 'USD', price: product.price, availability: 'https://schema.org/InStock' },
+      aggregateRating: { '@type': 'AggregateRating', ratingValue: product.rating.rate, reviewCount: product.rating.count },
     })),
   };
 
   return (
     <>
-      <Script
-        id="collection-schema"
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }}
-      />
+      <Script id="collection-schema" type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }} />
       <div className={styles.page}>
-        <div className={styles.announcement}>
-          Free worldwide delivery over $150 · New arrivals drop every Friday
-        </div>
+        {loadError && (
+          <div role="status" style={{ background: '#ffefef', padding: '12px', borderRadius: 6, margin: '12px 0' }}>
+            Unable to load products right now. Showing a limited view — try reloading. (If this persists, check server logs.)
+          </div>
+        )}
+
+        <div className={styles.announcement}>Free worldwide delivery over $150 · New arrivals drop every Friday</div>
+
 
         <header className={styles.header}>
           <div className={styles.logo} aria-label="Appscrip minimalist logo">
@@ -102,8 +125,7 @@ export default async function HomePage() {
             </div>
           </div>
         </section>
-
-        <section className={styles.gallerySection}>
+     <section className={styles.gallerySection}>
           <ProductGallery products={products} />
         </section>
 
